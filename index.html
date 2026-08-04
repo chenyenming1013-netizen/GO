@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 圍棋老師｜互動教學棋盤</title>
+<meta property="og:title" content="AI 圍棋老師｜互動教學棋盤">
+<meta property="og:description" content="點一點就能學會圍棋基本規則、氣與提子、開局要點">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 60px;
+    font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
+    background: #faf9f6; color: #222;
+    display: flex; justify-content: center;
+  }
+  .wrap { width: 100%; max-width: 720px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  .sub { font-size: 14px; color: #666; margin: 0 0 20px; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+  .tabs button, .reset-btn {
+    font-size: 14px; padding: 8px 14px; border-radius: 8px;
+    border: 1px solid #ccc; background: #fff; color: #333; cursor: pointer;
+  }
+  .tabs button.active { border-color: #d85a30; color: #d85a30; font-weight: 600; }
+  .tabs button:hover, .reset-btn:hover { background: #f2f0ea; }
+  .board-row { display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-start; }
+  svg#board { background: #f1efe8; border-radius: 8px; touch-action: manipulation; }
+  .panel { flex: 1; min-width: 220px; }
+  .turn { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+  .dot { width: 16px; height: 16px; border-radius: 50%; border: 1px solid #999; }
+  .turn-text { font-size: 14px; color: #555; }
+  .hint { font-size: 14px; line-height: 1.75; min-height: 90px; color: #222; }
+  .caps { display: flex; gap: 18px; font-size: 13px; color: #666; margin: 10px 0 14px; }
+  footer { text-align: center; font-size: 12px; color: #999; margin-top: 40px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AI 圍棋老師</h1>
+  <p class="sub">互動教學棋盤：規則入門・氣與提子・開局要點・自由對弈</p>
+
+  <div class="tabs">
+    <button id="tab0" onclick="setLesson(0)">規則入門</button>
+    <button id="tab1" onclick="setLesson(1)">氣與提子</button>
+    <button id="tab2" onclick="setLesson(2)">開局要點</button>
+    <button id="tab3" onclick="setLesson(3)">自由對弈</button>
+  </div>
+
+  <div class="board-row">
+    <svg id="board" viewBox="0 0 360 360" width="340" height="340"></svg>
+    <div class="panel">
+      <div class="turn">
+        <div id="turnDot" class="dot" style="background:#1a1a1a;"></div>
+        <span id="turnText" class="turn-text">輪到黑棋</span>
+      </div>
+      <p id="hint" class="hint"></p>
+      <div class="caps">
+        <span>黑提子：<b id="capB">0</b></span>
+        <span>白提子：<b id="capW">0</b></span>
+      </div>
+      <button class="reset-btn" onclick="resetBoard()">重設棋盤</button>
+    </div>
+  </div>
+
+  <footer>製作：AI 圍棋教學小工具 · 九路棋盤</footer>
+</div>
+
+<script>
+const N=9,M=40,OFF=20;
+let board=Array.from({length:N},()=>Array(N).fill(0));
+let turn=1,capB=0,capW=0,lesson=0;
+const stars=[[2,2],[2,6],[6,2],[6,6],[4,4]];
+const svgns="http://www.w3.org/2000/svg";
+const svg=document.getElementById('board');
+
+function px(i){return OFF+i*M;}
+
+function neighbors(r,c){
+  const n=[];
+  if(r>0)n.push([r-1,c]); if(r<N-1)n.push([r+1,c]);
+  if(c>0)n.push([r,c-1]); if(c<N-1)n.push([r,c+1]);
+  return n;
+}
+
+function groupInfo(r,c,b){
+  const color=b[r][c], seen=new Set(), stack=[[r,c]], stones=[];
+  let liberties=0; const libSeen=new Set();
+  while(stack.length){
+    const [cr,cc]=stack.pop(); const key=cr+'_'+cc;
+    if(seen.has(key))continue; seen.add(key); stones.push([cr,cc]);
+    neighbors(cr,cc).forEach(([nr,nc])=>{
+      if(b[nr][nc]===0){ const lk=nr+'_'+nc; if(!libSeen.has(lk)){libSeen.add(lk); liberties++;} }
+      else if(b[nr][nc]===color){ const nk=nr+'_'+nc; if(!seen.has(nk)) stack.push([nr,nc]); }
+    });
+  }
+  return {stones,liberties};
+}
+
+function drawGrid(){
+  while(svg.firstChild) svg.removeChild(svg.firstChild);
+  for(let i=0;i<N;i++){
+    const l1=document.createElementNS(svgns,'line');
+    l1.setAttribute('x1',px(i)); l1.setAttribute('y1',px(0));
+    l1.setAttribute('x2',px(i)); l1.setAttribute('y2',px(N-1));
+    l1.setAttribute('stroke','#b4b2a9'); l1.setAttribute('stroke-width','1');
+    svg.appendChild(l1);
+    const l2=document.createElementNS(svgns,'line');
+    l2.setAttribute('x1',px(0)); l2.setAttribute('y1',px(i));
+    l2.setAttribute('x2',px(N-1)); l2.setAttribute('y2',px(i));
+    l2.setAttribute('stroke','#b4b2a9'); l2.setAttribute('stroke-width','1');
+    svg.appendChild(l2);
+  }
+  stars.forEach(([r,c])=>{
+    const d=document.createElementNS(svgns,'circle');
+    d.setAttribute('cx',px(c)); d.setAttribute('cy',px(r)); d.setAttribute('r',3);
+    d.setAttribute('fill', lesson===2 ? '#d85a30' : '#888680');
+    svg.appendChild(d);
+  });
+  const labeled=new Set();
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    if(board[r][c]===0){
+      const hit=document.createElementNS(svgns,'circle');
+      hit.setAttribute('cx',px(c)); hit.setAttribute('cy',px(r)); hit.setAttribute('r',16);
+      hit.setAttribute('fill','transparent'); hit.style.cursor='pointer';
+      hit.addEventListener('click',()=>place(r,c));
+      svg.appendChild(hit);
+    } else {
+      const st=document.createElementNS(svgns,'circle');
+      st.setAttribute('cx',px(c)); st.setAttribute('cy',px(r)); st.setAttribute('r',17);
+      st.setAttribute('fill', board[r][c]===1 ? '#1a1a1a' : '#f5f5f0');
+      st.setAttribute('stroke', board[r][c]===1 ? '#000' : '#888');
+      st.setAttribute('stroke-width','1');
+      svg.appendChild(st);
+      const key=r+'_'+c;
+      if(!labeled.has(key)){
+        const g=groupInfo(r,c,board);
+        g.stones.forEach(([sr,sc])=>labeled.add(sr+'_'+sc));
+        g.stones.forEach(([sr,sc])=>{
+          const t=document.createElementNS(svgns,'text');
+          t.setAttribute('x',px(sc)); t.setAttribute('y',px(sr)+4);
+          t.setAttribute('text-anchor','middle');
+          t.setAttribute('font-size','13'); t.setAttribute('font-weight','600');
+          t.setAttribute('fill', board[sr][sc]===1 ? '#f5f5f0' : '#1a1a1a');
+          t.textContent=g.liberties;
+          svg.appendChild(t);
+        });
+      }
+    }
+  }
+}
+
+function place(r,c){
+  if(board[r][c]!==0) return;
+  const b=board.map(row=>row.slice());
+  b[r][c]=turn;
+  const opp = turn===1 ? 2 : 1;
+  let captured=0;
+  neighbors(r,c).forEach(([nr,nc])=>{
+    if(b[nr][nc]===opp){
+      const g=groupInfo(nr,nc,b);
+      if(g.liberties===0){ g.stones.forEach(([sr,sc])=>{b[sr][sc]=0;}); captured+=g.stones.length; }
+    }
+  });
+  const self=groupInfo(r,c,b);
+  if(self.liberties===0 && captured===0){
+    document.getElementById('hint').textContent='這一手會讓自己的棋子沒有「氣」，是禁著（自殺手），請換一個位置。';
+    return;
+  }
+  board=b;
+  if(turn===1) capW+=captured; else capB+=captured;
+  document.getElementById('capB').textContent=capB;
+  document.getElementById('capW').textContent=capW;
+  if(captured>0){
+    document.getElementById('hint').textContent=(turn===1?'黑棋':'白棋')+'吃掉了對方 '+captured+' 顆棋子！當一群棋子四周的交叉點（氣）全部被對方佔滿，就會被提走。棋子旁的數字就是該棋群目前的氣數。';
+  } else {
+    updateHintByLesson();
+  }
+  turn=opp;
+  updateTurnUI();
+  drawGrid();
+}
+
+function updateTurnUI(){
+  document.getElementById('turnDot').style.background = turn===1 ? '#1a1a1a' : '#f5f5f0';
+  document.getElementById('turnDot').style.border = turn===1 ? '1px solid #000' : '1px solid #888';
+  document.getElementById('turnText').textContent = '輪到' + (turn===1 ? '黑棋' : '白棋');
+}
+
+function updateHintByLesson(){
+  const h=document.getElementById('hint');
+  if(lesson===0) h.textContent='圍棋在直橫線的交叉點上落子，黑棋先下，雙方輪流。目標是用棋子圍出比對方更多的「地」（空間）。棋子旁的數字是它目前的氣數，試著點擊棋盤放幾顆子看看。';
+  else if(lesson===1) h.textContent='每顆棋子（或連在一起的一整群棋子）周圍相鄰的空點叫做「氣」，數字就標在棋子旁邊。試著用一種顏色把另一種顏色的氣數逐步降到 0，看它被吃掉的瞬間。';
+  else if(lesson===2) h.textContent='橘色點是「星位」，是常見的開局落子點。開局原則：先佔角，再拓邊，最後才顧中央，因為角地最容易圍成，效率最高。';
+  else h.textContent='自由對弈模式，練習剛剛學到的規則、提子與開局概念，隨時觀察棋子旁的氣數變化。';
+}
+
+function setLesson(n){
+  lesson=n;
+  [0,1,2,3].forEach(i=>{
+    document.getElementById('tab'+i).classList.toggle('active', i===n);
+  });
+  if(n!==3) resetBoard(false);
+  updateHintByLesson();
+  drawGrid();
+}
+
+function resetBoard(withHint=true){
+  board=Array.from({length:N},()=>Array(N).fill(0));
+  turn=1; capB=0; capW=0;
+  document.getElementById('capB').textContent=0;
+  document.getElementById('capW').textContent=0;
+  updateTurnUI();
+  drawGrid();
+  if(withHint) updateHintByLesson();
+}
+
+setLesson(0);
+</script>
+</body>
+</html>
