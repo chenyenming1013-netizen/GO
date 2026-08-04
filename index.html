@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI 圍棋老師｜互動教學棋盤</title>
 <meta property="og:title" content="AI 圍棋老師｜互動教學棋盤">
-<meta property="og:description" content="點一點就能學會圍棋基本規則、氣與提子、開局要點">
+<meta property="og:description" content="點一點就能學會圍棋基本規則、氣與提子、開局要點與定式，還能跟 AI 對戰或看開局示範">
 <style>
   * { box-sizing: border-box; }
   body {
@@ -17,20 +17,25 @@
   .wrap { width: 100%; max-width: 720px; }
   h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
   .sub { font-size: 14px; color: #666; margin: 0 0 20px; }
-  .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
-  .tabs button, .reset-btn {
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .tabs button, .reset-btn, .ai-btn {
     font-size: 14px; padding: 8px 14px; border-radius: 8px;
     border: 1px solid #ccc; background: #fff; color: #333; cursor: pointer;
   }
   .tabs button.active { border-color: #d85a30; color: #d85a30; font-weight: 600; }
-  .tabs button:hover, .reset-btn:hover { background: #f2f0ea; }
+  .tabs button:hover, .reset-btn:hover, .ai-btn:hover { background: #f2f0ea; }
+  .ai-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; padding: 12px 14px; background: #f1efe8; border-radius: 8px; }
+  .demo-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; padding: 12px 14px; background: #f1efe8; border-radius: 8px; }
+  .ai-toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  select { font-size: 13px; padding: 6px 8px; border-radius: 6px; border: 1px solid #ccc; background: #fff; }
   .board-row { display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-start; }
   svg#board { background: #f1efe8; border-radius: 8px; touch-action: manipulation; }
   .panel { flex: 1; min-width: 220px; }
   .turn { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
   .dot { width: 16px; height: 16px; border-radius: 50%; border: 1px solid #999; }
   .turn-text { font-size: 14px; color: #555; }
-  .hint { font-size: 14px; line-height: 1.75; min-height: 90px; color: #222; }
+  .hint { font-size: 14px; line-height: 1.75; min-height: 90px; color: #222; white-space: pre-line; }
+  .thinking { font-size: 12px; color: #999; }
   .caps { display: flex; gap: 18px; font-size: 13px; color: #666; margin: 10px 0 14px; }
   footer { text-align: center; font-size: 12px; color: #999; margin-top: 40px; }
 </style>
@@ -45,6 +50,29 @@
     <button id="tab1" onclick="setLesson(1)">氣與提子</button>
     <button id="tab2" onclick="setLesson(2)">開局要點</button>
     <button id="tab3" onclick="setLesson(3)">自由對弈</button>
+  </div>
+
+  <div class="ai-row">
+    <label class="ai-toggle">
+      <input type="checkbox" id="aiToggle" onchange="onAiToggle(this.checked)">
+      開啟 AI 對戰（你下黑棋，AI 自動下白棋）
+    </label>
+    <select id="aiLevel" onchange="aiLevelKey=this.value;">
+      <option value="fast">AI 強度：一般（想2步）</option>
+      <option value="strong" selected>AI 強度：較強（想3步）</option>
+      <option value="strongest">AI 強度：最強（想4步，較慢）</option>
+    </select>
+    <span id="thinkingLabel" class="thinking"></span>
+  </div>
+
+  <div class="demo-row">
+    <select id="demoSelect">
+      <option value="corners">示範：四角開局</option>
+      <option value="tengen1">示範：天元定式一</option>
+      <option value="tengen2">示範：天元定式二</option>
+      <option value="points">比較：六種起手位置</option>
+    </select>
+    <button class="ai-btn" onclick="playDemo()">播放 / 顯示</button>
   </div>
 
   <div class="board-row">
@@ -70,9 +98,19 @@
 const N=9,M=40,OFF=20;
 let board=Array.from({length:N},()=>Array(N).fill(0));
 let turn=1,capB=0,capW=0,lesson=0;
+let aiEnabled=false, aiThinking=false, demoPlaying=false;
+let aiLevelKey='strong';
+let koPoint=null;
+let extraMarkers=[];
 const stars=[[2,2],[2,6],[6,2],[6,6],[4,4]];
 const svgns="http://www.w3.org/2000/svg";
 const svg=document.getElementById('board');
+
+const LEVELS = {
+  fast:      { beam:6,  rootBeam:10, plies:2 },
+  strong:    { beam:8,  rootBeam:12, plies:3 },
+  strongest: { beam:8,  rootBeam:12, plies:4 }
+};
 
 function px(i){return OFF+i*M;}
 
@@ -118,12 +156,16 @@ function drawGrid(){
     svg.appendChild(d);
   });
   const labeled=new Set();
+  const interactive = !aiThinking && !demoPlaying && extraMarkers.length===0;
   for(let r=0;r<N;r++)for(let c=0;c<N;c++){
     if(board[r][c]===0){
       const hit=document.createElementNS(svgns,'circle');
       hit.setAttribute('cx',px(c)); hit.setAttribute('cy',px(r)); hit.setAttribute('r',16);
-      hit.setAttribute('fill','transparent'); hit.style.cursor='pointer';
-      hit.addEventListener('click',()=>place(r,c));
+      hit.setAttribute('fill','transparent');
+      if(interactive){
+        hit.style.cursor='pointer';
+        hit.addEventListener('click',()=>place(r,c));
+      }
       svg.appendChild(hit);
     } else {
       const st=document.createElementNS(svgns,'circle');
@@ -148,37 +190,266 @@ function drawGrid(){
       }
     }
   }
+  extraMarkers.forEach(mk=>{
+    const d=document.createElementNS(svgns,'circle');
+    d.setAttribute('cx',px(mk.c)); d.setAttribute('cy',px(mk.r)); d.setAttribute('r',13);
+    d.setAttribute('fill','#e6f1fb'); d.setAttribute('stroke','#378add'); d.setAttribute('stroke-width','1.5');
+    svg.appendChild(d);
+    const t=document.createElementNS(svgns,'text');
+    t.setAttribute('x',px(mk.c)); t.setAttribute('y',px(mk.r)+4);
+    t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','12'); t.setAttribute('font-weight','600');
+    t.setAttribute('fill','#0c447c');
+    t.textContent=mk.label;
+    svg.appendChild(t);
+  });
+}
+
+// ---- real board move (used for human clicks, AI's chosen move, and demos) ----
+function commitMove(r,c,color){
+  if(board[r][c]!==0) return {ok:false};
+  if(koPoint && r===koPoint[0] && c===koPoint[1]) return {ok:false, ko:true};
+  const res=simulateMove(board,r,c,color);
+  if(!res) return {ok:false, suicide:true};
+  board=res.board;
+  if(color===1) capW+=res.captured; else capB+=res.captured;
+  document.getElementById('capB').textContent=capB;
+  document.getElementById('capW').textContent=capW;
+  koPoint=res.koPoint;
+  drawGrid();
+  return {ok:true, captured:res.captured};
+}
+
+// pure simulation: returns {board, captured, koPoint, selfLiberties} or null if illegal
+function simulateMove(b,r,c,color){
+  if(b[r][c]!==0) return null;
+  const bb=b.map(row=>row.slice());
+  bb[r][c]=color;
+  const opp = color===1 ? 2 : 1;
+  let captured=0, capturedCoord=null;
+  neighbors(r,c).forEach(([nr,nc])=>{
+    if(bb[nr][nc]===opp){
+      const g=groupInfo(nr,nc,bb);
+      if(g.liberties===0){
+        captured+=g.stones.length;
+        if(g.stones.length===1) capturedCoord=g.stones[0];
+        g.stones.forEach(([sr,sc])=>{bb[sr][sc]=0;});
+      }
+    }
+  });
+  const self=groupInfo(r,c,bb);
+  if(self.liberties===0 && captured===0) return null;
+  const newKo = (captured===1 && self.liberties===1 && capturedCoord) ? capturedCoord : null;
+  return {board:bb, captured, koPoint:newKo, selfLiberties:self.liberties};
 }
 
 function place(r,c){
+  if(aiThinking || demoPlaying) return;
   if(board[r][c]!==0) return;
-  const b=board.map(row=>row.slice());
-  b[r][c]=turn;
-  const opp = turn===1 ? 2 : 1;
-  let captured=0;
-  neighbors(r,c).forEach(([nr,nc])=>{
-    if(b[nr][nc]===opp){
-      const g=groupInfo(nr,nc,b);
-      if(g.liberties===0){ g.stones.forEach(([sr,sc])=>{b[sr][sc]=0;}); captured+=g.stones.length; }
-    }
-  });
-  const self=groupInfo(r,c,b);
-  if(self.liberties===0 && captured===0){
-    document.getElementById('hint').textContent='這一手會讓自己的棋子沒有「氣」，是禁著（自殺手），請換一個位置。';
+  const res=commitMove(r,c,turn);
+  if(!res.ok){
+    document.getElementById('hint').textContent = res.ko
+      ? '劫爭規則：不能馬上提回同一顆棋，請先在別處下一手。'
+      : '這一手會讓自己的棋子沒有「氣」，是禁著（自殺手），請換一個位置。';
     return;
   }
-  board=b;
-  if(turn===1) capW+=captured; else capB+=captured;
-  document.getElementById('capB').textContent=capB;
-  document.getElementById('capW').textContent=capW;
-  if(captured>0){
-    document.getElementById('hint').textContent=(turn===1?'黑棋':'白棋')+'吃掉了對方 '+captured+' 顆棋子！當一群棋子四周的交叉點（氣）全部被對方佔滿，就會被提走。棋子旁的數字就是該棋群目前的氣數。';
+  if(res.captured>0){
+    document.getElementById('hint').textContent=(turn===1?'黑棋':'白棋')+'吃掉了對方 '+res.captured+' 顆棋子！棋子旁的數字就是該棋群目前的氣數。';
   } else {
     updateHintByLesson();
   }
-  turn=opp;
+  const justColor=turn;
+  turn = turn===1 ? 2 : 1;
   updateTurnUI();
+  if(aiEnabled && justColor===1 && turn===2){
+    aiThinking=true;
+    drawGrid();
+    document.getElementById('thinkingLabel').textContent='AI 思考中…';
+    setTimeout(()=>{ aiPlay(); aiThinking=false; document.getElementById('thinkingLabel').textContent=''; drawGrid(); }, 30);
+  }
+}
+
+// ---- area (Chinese-rule style) evaluation: stones + surrounded empty territory ----
+function areaScore(b){
+  let black=0, white=0;
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    if(b[r][c]===1) black++;
+    else if(b[r][c]===2) white++;
+  }
+  const seen=new Set();
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    if(b[r][c]!==0) continue;
+    const key=r+'_'+c;
+    if(seen.has(key)) continue;
+    const stack=[[r,c]], region=[]; let touchB=false, touchW=false;
+    const local=new Set([key]);
+    while(stack.length){
+      const [cr,cc]=stack.pop();
+      region.push([cr,cc]);
+      neighbors(cr,cc).forEach(([nr,nc])=>{
+        if(b[nr][nc]===0){
+          const k2=nr+'_'+nc;
+          if(!local.has(k2)){ local.add(k2); stack.push([nr,nc]); }
+        } else if(b[nr][nc]===1) touchB=true;
+        else if(b[nr][nc]===2) touchW=true;
+      });
+    }
+    region.forEach(([rr,cc])=>seen.add(rr+'_'+cc));
+    if(touchB && !touchW) black+=region.length;
+    else if(touchW && !touchB) white+=region.length;
+  }
+  return {black, white};
+}
+
+// candidate moves for `color` on board `b`, sorted best-first by a cheap heuristic, top `beam` kept
+function generateCandidates(b, color, koPt, beam){
+  const list=[];
+  const stoneCount = b.flat().filter(v=>v!==0).length;
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    if(b[r][c]!==0) continue;
+    if(koPt && r===koPt[0] && c===koPt[1]) continue;
+    const res=simulateMove(b,r,c,color);
+    if(!res) continue;
+    let h=res.captured*120;
+    if(res.selfLiberties===1 && res.captured===0) h-=45;
+    h+=Math.min(res.selfLiberties,4)*3;
+    const isStar=stars.some(([sr,sc])=>sr===r&&sc===c);
+    if(isStar && stoneCount<10) h+=10;
+    const onEdge = r===0||r===N-1||c===0||c===N-1;
+    if(onEdge) h-=6;
+    list.push({r,c,board:res.board,captured:res.captured,koPoint:res.koPoint,h});
+  }
+  list.sort((a,bb)=>bb.h-a.h);
+  return list.slice(0,beam);
+}
+
+// negamax with alpha-beta; returns score from `color`'s perspective for board b
+function negamax(b, color, koPt, depth, beam, alpha, beta){
+  const opp = color===1 ? 2 : 1;
+  if(depth===0){
+    const sc=areaScore(b);
+    return color===1 ? (sc.black-sc.white) : (sc.white-sc.black);
+  }
+  const cands=generateCandidates(b,color,koPt,beam);
+  if(cands.length===0){
+    const sc=areaScore(b);
+    return color===1 ? (sc.black-sc.white) : (sc.white-sc.black);
+  }
+  let best=-Infinity;
+  for(const cand of cands){
+    const val=-negamax(cand.board, opp, cand.koPoint, depth-1, beam, -beta, -alpha);
+    if(val>best) best=val;
+    if(val>alpha) alpha=val;
+    if(alpha>=beta) break;
+  }
+  return best;
+}
+
+function computeBestMoveDeep(color){
+  const cfg=LEVELS[aiLevelKey];
+  const opp = color===1 ? 2 : 1;
+  const cands=generateCandidates(board, color, koPoint, cfg.rootBeam);
+  if(cands.length===0) return null;
+  let best=null, alpha=-Infinity;
+  for(const cand of cands){
+    const val=-negamax(cand.board, opp, cand.koPoint, cfg.plies-1, cfg.beam, -Infinity, -alpha);
+    if(!best || val>best.val){ best={...cand, val}; }
+    if(val>alpha) alpha=val;
+  }
+  return best;
+}
+
+function aiPlay(){
+  const move=computeBestMoveDeep(2);
+  if(!move) return;
+  const res=commitMove(move.r,move.c,2);
+  if(!res.ok) return;
+  const stoneCount=board.flat().filter(v=>v!==0).length;
+  const isStar=stars.some(([sr,sc])=>sr===move.r&&sc===move.c);
+  let msg;
+  if(res.captured>0) msg='AI 提走了 '+res.captured+' 顆黑棋，經過幾步計算後認為這樣最有利。';
+  else if(isStar && stoneCount<12) msg='AI 選擇星位落子，兼顧角地與後續的全盤發展。';
+  else msg='AI 經過幾步推演，選了目前局面下對地盤最有利的一手。';
+  document.getElementById('hint').textContent=msg;
+  turn=1;
+  updateTurnUI();
+}
+
+function onAiToggle(checked){
+  aiEnabled=checked;
+  document.getElementById('hint').textContent = aiEnabled
+    ? 'AI 對戰模式開啟：你下黑棋，AI 會自動下白棋跟你對弈，並會往前推演好幾步棋。'
+    : 'AI 對戰模式關閉。';
+}
+
+const demoSets = {
+  corners: [
+    {r:2,c:2,color:1,text:'黑棋佔左上星位，開局搶佔角地，效率最高。'},
+    {r:6,c:6,color:2,text:'白棋佔右下星位，雙方互相搶角。'},
+    {r:2,c:6,color:1,text:'黑棋再佔右上星位，四角已佔一半。'},
+    {r:6,c:2,color:2,text:'白棋佔左下星位，四個角基本佔滿。'},
+    {r:4,c:2,color:1,text:'黑棋拓展左邊，把角地和邊連起來。'},
+    {r:4,c:6,color:2,text:'白棋拓展右邊，維持均勢。'},
+    {r:2,c:4,color:1,text:'黑棋拓展上邊。'},
+    {r:6,c:4,color:2,text:'白棋拓展下邊，開局的四角四邊大致成形。'}
+  ],
+  tengen1: [
+    {r:4,c:4,color:1,text:'黑棋佔天元（正中央），對棋盤四個方向都保持影響力，是九路職業對局最常見的開局點。'},
+    {r:2,c:2,color:2,text:'白棋在左上角附近試探，先不急著決定要往哪個方向發展，把決定權留給黑棋。'},
+    {r:2,c:6,color:1,text:'黑棋在對角呼應，同樣不急著選邊，順勢擴張左側的影響力。'},
+    {r:6,c:2,color:2,text:'白棋改為確實鞏固左下角地，這手棋讓局勢大致底定。'},
+    {r:6,c:6,color:1,text:'黑棋順勢拿下右下角地，雙方大致均勢（計入貼目後）。這是天元開局常見的一種定式收束方式。'}
+  ],
+  tengen2: [
+    {r:4,c:4,color:1,text:'黑棋佔天元，掌握全局影響力。'},
+    {r:2,c:2,color:2,text:'這次白棋直接紮實地佔住左上角，預留向左右兩邊發展的空間。'},
+    {r:2,c:4,color:1,text:'黑棋逼近白棋一手，威脅要拿下大塊角地，同時建立起對左側的影響力，白棋不能置之不理。'},
+    {r:4,c:2,color:2,text:'白棋往下延伸鞏固左側地盤，避免被黑棋一次吃乾抹淨。'},
+    {r:6,c:5,color:1,text:'黑棋轉向下方展開，開局進入全盤纏鬥階段，這是天元開局另一種常見的走向。'}
+  ]
+};
+
+const openingPoints = [
+  {r:4,c:4,label:'1',name:'天元（5-5）',desc:'棋盤正中央，對四個方向都有影響力，是九路職業對局最常見的開局。'},
+  {r:3,c:3,label:'2',name:'星位（4-4）',desc:'注重外勢，表面上要角地，實際著眼於全盤戰鬥。'},
+  {r:2,c:3,label:'3',name:'小目（3-4）',desc:'穩健紮實，確實拿下角地，同時保留向兩側發展的彈性。'},
+  {r:3,c:2,label:'4',name:'高目（5-4）',desc:'棋風偏向戰鬥，容易引發全盤纏鬥。'},
+  {r:4,c:2,label:'5',name:'目外（5-3）',desc:'經營邊上實地，步調較慢較被動，職業對局中較少見。'},
+  {r:2,c:2,label:'6',name:'三三（3-3）',desc:'直接確保角地最穩固，但也最消極，常是初學者的安全選擇。'}
+];
+
+function showOpeningPoints(){
+  resetBoard(false);
+  extraMarkers=openingPoints;
   drawGrid();
+  const lines=openingPoints.map(p=>p.label+'. '+p.name+'：'+p.desc).join('\n');
+  document.getElementById('hint').textContent='九路棋盤常見的六種起手位置比較：\n'+lines;
+}
+
+function playDemo(){
+  const type=document.getElementById('demoSelect').value;
+  if(type==='points'){ showOpeningPoints(); return; }
+  if(demoPlaying || aiThinking) return;
+  resetBoard(false);
+  demoPlaying=true;
+  drawGrid();
+  const moves=demoSets[type];
+  let i=0;
+  function step(){
+    if(i>=moves.length){
+      demoPlaying=false;
+      drawGrid();
+      document.getElementById('hint').textContent='示範結束。你可以接著自由對弈，或開啟 AI 對戰模式試試看。';
+      return;
+    }
+    const m=moves[i];
+    commitMove(m.r,m.c,m.color);
+    turn = m.color===1 ? 2 : 1;
+    updateTurnUI();
+    document.getElementById('hint').textContent=m.text;
+    i++;
+    setTimeout(step,1100);
+  }
+  step();
 }
 
 function updateTurnUI(){
@@ -191,8 +462,8 @@ function updateHintByLesson(){
   const h=document.getElementById('hint');
   if(lesson===0) h.textContent='圍棋在直橫線的交叉點上落子，黑棋先下，雙方輪流。目標是用棋子圍出比對方更多的「地」（空間）。棋子旁的數字是它目前的氣數，試著點擊棋盤放幾顆子看看。';
   else if(lesson===1) h.textContent='每顆棋子（或連在一起的一整群棋子）周圍相鄰的空點叫做「氣」，數字就標在棋子旁邊。試著用一種顏色把另一種顏色的氣數逐步降到 0，看它被吃掉的瞬間。';
-  else if(lesson===2) h.textContent='橘色點是「星位」，是常見的開局落子點。開局原則：先佔角，再拓邊，最後才顧中央，因為角地最容易圍成，效率最高。';
-  else h.textContent='自由對弈模式，練習剛剛學到的規則、提子與開局概念，隨時觀察棋子旁的氣數變化。';
+  else if(lesson===2) h.textContent='橘色點是「星位」，是常見的開局落子點。開局原則：先佔角，再拓邊，最後才顧中央，因為角地最容易圍成，效率最高。可以用上方的選單播放「四角開局」「天元定式」示範，或比較六種起手位置。';
+  else h.textContent='自由對弈模式，練習規則、提子與開局概念，也可以開啟 AI 對戰跟電腦下一盤，AI 會往前推演好幾步棋。';
 }
 
 function setLesson(n){
@@ -207,9 +478,11 @@ function setLesson(n){
 
 function resetBoard(withHint=true){
   board=Array.from({length:N},()=>Array(N).fill(0));
-  turn=1; capB=0; capW=0;
+  turn=1; capB=0; capW=0; koPoint=null;
+  aiThinking=false; demoPlaying=false; extraMarkers=[];
   document.getElementById('capB').textContent=0;
   document.getElementById('capW').textContent=0;
+  document.getElementById('thinkingLabel').textContent='';
   updateTurnUI();
   drawGrid();
   if(withHint) updateHintByLesson();
