@@ -127,6 +127,24 @@ function neighbors(r,c){
   if(c>0)n.push([r,c-1]); if(c<N-1)n.push([r,c+1]);
   return n;
 }
+function diagonalNeighbors(r,c){
+  const d=[];
+  [[-1,-1],[-1,1],[1,-1],[1,1]].forEach(([dr,dc])=>{
+    const nr=r+dr,nc=c+dc;
+    if(nr>=0&&nr<N&&nc>=0&&nc<N) d.push([nr,nc]);
+  });
+  return d;
+}
+function isRealEye(b,r,c,color){
+  if(b[r][c]!==0) return false;
+  const orth=neighbors(r,c);
+  for(const [nr,nc] of orth){ if(b[nr][nc]!==color) return false; }
+  const diag=diagonalNeighbors(r,c);
+  let friendlyDiag=0;
+  diag.forEach(([nr,nc])=>{ if(b[nr][nc]===color) friendlyDiag++; });
+  const required = diag.length<4 ? diag.length : 3;
+  return friendlyDiag>=required;
+}
 
 function groupInfo(r,c,b){
   const color=b[r][c], seen=new Set(), stack=[[r,c]], stones=[];
@@ -368,11 +386,12 @@ function areaScoreDetailed(b){
 }
 
 function generateCandidates(b, color, koPt, beam){
-  const list=[];
   const stoneCount = b.flat().filter(v=>v!==0).length;
+  const list=[];
   for(let r=0;r<N;r++)for(let c=0;c<N;c++){
     if(b[r][c]!==0) continue;
     if(koPt && r===koPt[0] && c===koPt[1]) continue;
+    if(isRealEye(b,r,c,color)) continue; // never fill your own real eye
     const res=simulateMove(b,r,c,color);
     if(!res) continue;
     let h=res.captured*120;
@@ -383,6 +402,16 @@ function generateCandidates(b, color, koPt, beam){
     const onEdge = r===0||r===N-1||c===0||c===N-1;
     if(onEdge) h-=6;
     list.push({r,c,board:res.board,captured:res.captured,koPoint:res.koPoint,h});
+  }
+  if(list.length===0){
+    // fallback: if literally every legal point is a real eye, allow filling (very end of game)
+    for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+      if(b[r][c]!==0) continue;
+      if(koPt && r===koPt[0] && c===koPt[1]) continue;
+      const res=simulateMove(b,r,c,color);
+      if(!res) continue;
+      list.push({r,c,board:res.board,captured:res.captured,koPoint:res.koPoint,h:-100});
+    }
   }
   list.sort((a,bb)=>bb.h-a.h);
   return list.slice(0,beam);
@@ -413,7 +442,8 @@ function computeBestMoveDeep(color){
   const cfg=LEVELS[aiLevelKey];
   const opp = color===1 ? 2 : 1;
   const cands=generateCandidates(board, color, koPoint, cfg.rootBeam);
-  if(cands.length===0) return null;
+  if(cands.length===0) return null; // no legal moves -> pass
+  if(cands[0].h<0) return null; // even the single best local move is a genuine loss -> pass
   let best=null, alpha=-Infinity;
   for(const cand of cands){
     const val=-negamax(cand.board, opp, cand.koPoint, cfg.plies-1, cfg.beam, -Infinity, -alpha);
@@ -425,10 +455,8 @@ function computeBestMoveDeep(color){
 
 function aiPlay(){
   if(gameOver) return;
-  const preSc=areaScore(board);
-  const baseline=preSc.white-preSc.black;
   const move=computeBestMoveDeep(2);
-  if(!move || move.val <= baseline+0.5){
+  if(!move){
     passStreak++;
     document.getElementById('hint').textContent='AI 判斷目前沒有能讓自己更有利的棋了，選擇虛手（不下）。你也可以按「結束並數子」看結果，或繼續補棋、再按一次虛手來結束對局。';
     turn=1;
