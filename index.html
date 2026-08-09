@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI 圍棋老師｜互動教學棋盤</title>
 <meta property="og:title" content="AI 圍棋老師｜互動教學棋盤">
-<meta property="og:description" content="點一點就能學會圍棋基本規則、氣與提子、開局要點與定式，還能跟 AI 對戰或看開局示範">
+<meta property="og:description" content="點一點就能學會圍棋基本規則、氣與提子、開局要點與定式，還能跟 AI 對戰、看開局示範，並隨時數子結算">
 <style>
   * { box-sizing: border-box; }
   body {
@@ -37,6 +37,7 @@
   .hint { font-size: 14px; line-height: 1.75; min-height: 90px; color: #222; white-space: pre-line; }
   .thinking { font-size: 12px; color: #999; }
   .caps { display: flex; gap: 18px; font-size: 13px; color: #666; margin: 10px 0 14px; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
   footer { text-align: center; font-size: 12px; color: #999; margin-top: 40px; }
 </style>
 </head>
@@ -87,7 +88,11 @@
         <span>黑提子：<b id="capB">0</b></span>
         <span>白提子：<b id="capW">0</b></span>
       </div>
-      <button class="reset-btn" onclick="resetBoard()">重設棋盤</button>
+      <div class="btn-row">
+        <button class="reset-btn" onclick="humanPass()">虛手（不下）</button>
+        <button class="reset-btn" onclick="endGame('你選擇提前結束對局。')">結束並數子</button>
+        <button class="reset-btn" onclick="resetBoard()">重設棋盤</button>
+      </div>
     </div>
   </div>
 
@@ -95,13 +100,15 @@
 </div>
 
 <script>
-const N=9,M=40,OFF=20;
+const N=9,M=40,OFF=20,KOMI=7;
 let board=Array.from({length:N},()=>Array(N).fill(0));
 let turn=1,capB=0,capW=0,lesson=0;
-let aiEnabled=false, aiThinking=false, demoPlaying=false;
+let aiEnabled=false, aiThinking=false, demoPlaying=false, gameOver=false;
 let aiLevelKey='strong';
 let koPoint=null;
 let extraMarkers=[];
+let territoryMarkers=[];
+let passStreak=0;
 const stars=[[2,2],[2,6],[6,2],[6,6],[4,4]];
 const svgns="http://www.w3.org/2000/svg";
 const svg=document.getElementById('board');
@@ -156,7 +163,7 @@ function drawGrid(){
     svg.appendChild(d);
   });
   const labeled=new Set();
-  const interactive = !aiThinking && !demoPlaying && extraMarkers.length===0;
+  const interactive = !aiThinking && !demoPlaying && !gameOver && extraMarkers.length===0;
   for(let r=0;r<N;r++)for(let c=0;c<N;c++){
     if(board[r][c]===0){
       const hit=document.createElementNS(svgns,'circle');
@@ -202,9 +209,18 @@ function drawGrid(){
     t.textContent=mk.label;
     svg.appendChild(t);
   });
+  if(gameOver){
+    territoryMarkers.forEach(mk=>{
+      const s=14;
+      const rect=document.createElementNS(svgns,'rect');
+      rect.setAttribute('x',px(mk.c)-s/2); rect.setAttribute('y',px(mk.r)-s/2);
+      rect.setAttribute('width',s); rect.setAttribute('height',s); rect.setAttribute('rx',3);
+      rect.setAttribute('fill', mk.owner===1 ? 'rgba(26,26,26,0.28)' : 'rgba(120,120,120,0.4)');
+      svg.appendChild(rect);
+    });
+  }
 }
 
-// ---- real board move (used for human clicks, AI's chosen move, and demos) ----
 function commitMove(r,c,color){
   if(board[r][c]!==0) return {ok:false};
   if(koPoint && r===koPoint[0] && c===koPoint[1]) return {ok:false, ko:true};
@@ -219,7 +235,6 @@ function commitMove(r,c,color){
   return {ok:true, captured:res.captured};
 }
 
-// pure simulation: returns {board, captured, koPoint, selfLiberties} or null if illegal
 function simulateMove(b,r,c,color){
   if(b[r][c]!==0) return null;
   const bb=b.map(row=>row.slice());
@@ -243,7 +258,7 @@ function simulateMove(b,r,c,color){
 }
 
 function place(r,c){
-  if(aiThinking || demoPlaying) return;
+  if(aiThinking || demoPlaying || gameOver) return;
   if(board[r][c]!==0) return;
   const res=commitMove(r,c,turn);
   if(!res.ok){
@@ -252,6 +267,7 @@ function place(r,c){
       : '這一手會讓自己的棋子沒有「氣」，是禁著（自殺手），請換一個位置。';
     return;
   }
+  passStreak=0;
   if(res.captured>0){
     document.getElementById('hint').textContent=(turn===1?'黑棋':'白棋')+'吃掉了對方 '+res.captured+' 顆棋子！棋子旁的數字就是該棋群目前的氣數。';
   } else {
@@ -260,6 +276,7 @@ function place(r,c){
   const justColor=turn;
   turn = turn===1 ? 2 : 1;
   updateTurnUI();
+  maybeSuggestEnd();
   if(aiEnabled && justColor===1 && turn===2){
     aiThinking=true;
     drawGrid();
@@ -268,7 +285,23 @@ function place(r,c){
   }
 }
 
-// ---- area (Chinese-rule style) evaluation: stones + surrounded empty territory ----
+function humanPass(){
+  if(aiThinking || demoPlaying || gameOver) return;
+  const justColor=turn;
+  passStreak++;
+  document.getElementById('hint').textContent=(justColor===1?'黑棋':'白棋')+'選擇虛手（不下）。';
+  turn = turn===1 ? 2 : 1;
+  updateTurnUI();
+  if(passStreak>=2){ endGame('雙方連續虛手，對局結束。'); return; }
+  if(aiEnabled && justColor===1 && turn===2){
+    aiThinking=true; drawGrid();
+    document.getElementById('thinkingLabel').textContent='AI 思考中…';
+    setTimeout(()=>{ aiPlay(); aiThinking=false; document.getElementById('thinkingLabel').textContent=''; drawGrid(); }, 30);
+  }
+}
+
+function evaluateCandidateUnused(){} // placeholder removed
+
 function areaScore(b){
   let black=0, white=0;
   for(let r=0;r<N;r++)for(let c=0;c<N;c++){
@@ -300,7 +333,40 @@ function areaScore(b){
   return {black, white};
 }
 
-// candidate moves for `color` on board `b`, sorted best-first by a cheap heuristic, top `beam` kept
+function areaScoreDetailed(b){
+  let black=0, white=0;
+  const territoryPoints=[];
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    if(b[r][c]===1) black++;
+    else if(b[r][c]===2) white++;
+  }
+  const seen=new Set();
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    if(b[r][c]!==0) continue;
+    const key=r+'_'+c;
+    if(seen.has(key)) continue;
+    const stack=[[r,c]], region=[]; let touchB=false, touchW=false;
+    const local=new Set([key]);
+    while(stack.length){
+      const [cr,cc]=stack.pop();
+      region.push([cr,cc]);
+      neighbors(cr,cc).forEach(([nr,nc])=>{
+        if(b[nr][nc]===0){
+          const k2=nr+'_'+nc;
+          if(!local.has(k2)){ local.add(k2); stack.push([nr,nc]); }
+        } else if(b[nr][nc]===1) touchB=true;
+        else if(b[nr][nc]===2) touchW=true;
+      });
+    }
+    region.forEach(([rr,cc])=>seen.add(rr+'_'+cc));
+    let owner=0;
+    if(touchB && !touchW){ black+=region.length; owner=1; }
+    else if(touchW && !touchB){ white+=region.length; owner=2; }
+    region.forEach(([rr,cc])=>territoryPoints.push({r:rr,c:cc,owner}));
+  }
+  return {black, white, territoryPoints};
+}
+
 function generateCandidates(b, color, koPt, beam){
   const list=[];
   const stoneCount = b.flat().filter(v=>v!==0).length;
@@ -322,7 +388,6 @@ function generateCandidates(b, color, koPt, beam){
   return list.slice(0,beam);
 }
 
-// negamax with alpha-beta; returns score from `color`'s perspective for board b
 function negamax(b, color, koPt, depth, beam, alpha, beta){
   const opp = color===1 ? 2 : 1;
   if(depth===0){
@@ -359,8 +424,19 @@ function computeBestMoveDeep(color){
 }
 
 function aiPlay(){
+  if(gameOver) return;
+  const preSc=areaScore(board);
+  const baseline=preSc.white-preSc.black;
   const move=computeBestMoveDeep(2);
-  if(!move) return;
+  if(!move || move.val <= baseline+0.5){
+    passStreak++;
+    document.getElementById('hint').textContent='AI 判斷目前沒有能讓自己更有利的棋了，選擇虛手（不下）。你也可以按「結束並數子」看結果，或繼續補棋、再按一次虛手來結束對局。';
+    turn=1;
+    updateTurnUI();
+    if(passStreak>=2){ endGame('雙方連續虛手，對局結束。'); }
+    return;
+  }
+  passStreak=0;
   const res=commitMove(move.r,move.c,2);
   if(!res.ok) return;
   const stoneCount=board.flat().filter(v=>v!==0).length;
@@ -372,6 +448,39 @@ function aiPlay(){
   document.getElementById('hint').textContent=msg;
   turn=1;
   updateTurnUI();
+  maybeSuggestEnd();
+}
+
+function maybeSuggestEnd(){
+  if(gameOver) return;
+  const stoneCount=board.flat().filter(v=>v!==0).length;
+  if(stoneCount<24) return;
+  const sc=areaScore(board);
+  const diff=sc.black-(sc.white+KOMI);
+  if(Math.abs(diff)>=18){
+    const leader = diff>0 ? '黑棋' : '白棋';
+    document.getElementById('hint').textContent += '\n\n（目前估計領先方是'+leader+'，差距已經頗大，如果覺得勝負已定，可以直接按下方「結束並數子」結束對局。）';
+  }
+}
+
+function endGame(reasonText){
+  if(gameOver) return;
+  gameOver=true;
+  const sc=areaScoreDetailed(board);
+  territoryMarkers=sc.territoryPoints.filter(p=>p.owner!==0);
+  const whiteTotal=sc.white+KOMI;
+  const blackTotal=sc.black;
+  let resultLine;
+  if(blackTotal>whiteTotal) resultLine='黑棋獲勝，贏 '+(blackTotal-whiteTotal).toFixed(1)+' 目';
+  else if(whiteTotal>blackTotal) resultLine='白棋獲勝，贏 '+(whiteTotal-blackTotal).toFixed(1)+' 目';
+  else resultLine='雙方目數相同，和局！';
+  const msg=(reasonText?reasonText+'\n\n':'')+
+    '對局結束，數子結果（採中國規則數子法，貼目 '+KOMI+' 目）：\n'+
+    '黑棋：'+blackTotal+' 目\n'+
+    '白棋：'+sc.white+' 目 ＋ 貼目 '+KOMI+' ＝ '+whiteTotal.toFixed(1)+' 目\n\n'+
+    resultLine+'\n\n棋盤上的淺色區塊是電腦估算的雙方地盤範圍，僅供參考（不含死子判斷）。按「重設棋盤」可以開始新的一局。';
+  document.getElementById('hint').textContent=msg;
+  drawGrid();
 }
 
 function onAiToggle(checked){
@@ -463,7 +572,7 @@ function updateHintByLesson(){
   if(lesson===0) h.textContent='圍棋在直橫線的交叉點上落子，黑棋先下，雙方輪流。目標是用棋子圍出比對方更多的「地」（空間）。棋子旁的數字是它目前的氣數，試著點擊棋盤放幾顆子看看。';
   else if(lesson===1) h.textContent='每顆棋子（或連在一起的一整群棋子）周圍相鄰的空點叫做「氣」，數字就標在棋子旁邊。試著用一種顏色把另一種顏色的氣數逐步降到 0，看它被吃掉的瞬間。';
   else if(lesson===2) h.textContent='橘色點是「星位」，是常見的開局落子點。開局原則：先佔角，再拓邊，最後才顧中央，因為角地最容易圍成，效率最高。可以用上方的選單播放「四角開局」「天元定式」示範，或比較六種起手位置。';
-  else h.textContent='自由對弈模式，練習規則、提子與開局概念，也可以開啟 AI 對戰跟電腦下一盤，AI 會往前推演好幾步棋。';
+  else h.textContent='自由對弈模式，練習規則、提子與開局概念，也可以開啟 AI 對戰跟電腦下一盤。覺得勝負已定時，隨時可以按「虛手」或「結束並數子」來結算目前局面。';
 }
 
 function setLesson(n){
@@ -480,6 +589,7 @@ function resetBoard(withHint=true){
   board=Array.from({length:N},()=>Array(N).fill(0));
   turn=1; capB=0; capW=0; koPoint=null;
   aiThinking=false; demoPlaying=false; extraMarkers=[];
+  gameOver=false; territoryMarkers=[]; passStreak=0;
   document.getElementById('capB').textContent=0;
   document.getElementById('capW').textContent=0;
   document.getElementById('thinkingLabel').textContent='';
