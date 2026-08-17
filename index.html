@@ -156,6 +156,20 @@
   .listenbox .st{font-size:14px;font-weight:800;color:var(--soft);margin-bottom:11px;}
   .listenbox .btns{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;}
   .listenbox .dialog{margin:13px 0 0;text-align:left;}
+  /* 一段對話多題：同一頁 */
+  .gq{border:2.5px solid var(--line);border-radius:14px;padding:12px 13px;margin:11px 0;
+      background:#fff;transition:.15s;}
+  .gq.done{border-color:var(--green);background:#f5fcf7;}
+  .gq .gqh{display:flex;gap:8px;align-items:baseline;margin-bottom:9px;}
+  .gq .gqn{flex:0 0 auto;width:23px;height:23px;border-radius:50%;background:var(--sky);
+           border:2px solid var(--line);font-size:12px;font-weight:800;display:flex;
+           align-items:center;justify-content:center;}
+  .gq.done .gqn{background:var(--green);border-color:var(--green);color:#fff;}
+  .gq .gqt{font-size:15.5px;font-weight:700;line-height:1.45;}
+  .gq .opts{margin:0;}
+  .gq .opt{padding:9px 11px;font-size:14.5px;}
+  .gsend{display:block;width:100%;margin-top:6px;}
+  .gnote{text-align:center;font-size:12.5px;color:var(--soft);margin:9px 0 2px;}
 </style>
 </head>
 <body>
@@ -297,6 +311,7 @@ document.addEventListener("click", function(){
   try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch(e){}
 }, true);
 
+const GROUP_HEARD = {};
 function stopSpeak(){ if (SPK.ok) { try { speechSynthesis.cancel(); } catch(e){} } }
 
 function stripTags(h){ const d = document.createElement("div"); d.innerHTML = String(h||""); return d.textContent || ""; }
@@ -437,6 +452,8 @@ function buildListenBox(it, slot){
   textBtn.onclick = function(){ dlg.style.display = ""; textBtn.remove(); };
 
   let plays = 0, textShown = fix;
+  const autoPlay = !(fix && GROUP_HEARD[it.dialog]);   /* 訂正時同一段已聽過就不自動播 */
+  if (fix) GROUP_HEARD[it.dialog] = true;
 
   function refresh(){
     playBtn.disabled = false;
@@ -470,7 +487,7 @@ function buildListenBox(it, slot){
   playBtn.onclick = function(){ play(false); };
   st.textContent = fix ? "🎧 訂正中，可以重複聽" : "🎧 仔細聽";
   refresh();
-  setTimeout(function(){ play(true); }, 450);
+  if (autoPlay) setTimeout(function(){ play(true); }, 450);
 }
 
 function spkBtn(label, getList, cls){
@@ -684,17 +701,47 @@ function buildPartMenu(){
 /* ---------- 開始作答 ---------- */
 function startRange(list, nm){
   active = list; partName = nm;
+  /* 每 10 題結算，但同一段長對話的題目不可以被切到兩組去 */
+  const key = active.map(function(it){
+    if (!it.dialog) return null;
+    const n = (it.dialog.match(/<br\s*\/?>/gi) || []).length + 1;
+    return n >= 5 ? (it.part + "||" + it.dialog) : null;
+  });
   blocks = [];
-  for (let s = 0; s < active.length; s += BLOCK)
-    blocks.push({from:s, to:Math.min(s+BLOCK, active.length)});
+  let from = 0;
+  while (from < active.length){
+    let to = Math.min(from + BLOCK, active.length);
+    /* 如果切點落在某個群組中間，就往前退到群組開頭 */
+    while (to < active.length && key[to] && key[to] === key[to-1]) to--;
+    if (to <= from) to = Math.min(from + BLOCK, active.length);   /* 保險：避免退成空組 */
+    blocks.push({from:from, to:to});
+    from = to;
+  }
   bi = 0; blockScores = [];
   startBlock();
 }
 function startBlock(){
   pos = 0; answers = []; mode = "quiz";
+  for (const k in GROUP_HEARD) delete GROUP_HEARD[k];
   show("quizBox"); render();
 }
 function blk(){ return blocks[bi]; }
+
+/* 同一段長對話的題目要一起作答（官方就是聽完整段再回答全部小題）。
+   單獨一小段對話的題目（例如 Part 3 的五段短對話）不算，維持一題一頁。 */
+function groupKey(it){
+  if (!it || !it.dialog) return null;
+  const n = (it.dialog.match(/<br\s*\/?>/gi) || []).length + 1;
+  return (n >= 5) ? (it.part + "||" + it.dialog) : null;   /* 5 句以上才算長對話 */
+}
+/* 目前這題所屬的群組（回傳在本組內的索引陣列） */
+function groupOf(idx){
+  const list = blkItems(), key = groupKey(list[idx]);
+  if (!key) return null;
+  const g = [];
+  for (let i = 0; i < list.length; i++) if (groupKey(list[i]) === key) g.push(i);
+  return g.length > 1 ? g : null;
+}
 function blkItems(){ return active.slice(blk().from, blk().to); }
 function curIdx(){ return mode === "quiz" ? pos : fixQueue[fixPos]; }
 function backTarget(){ if (hasMenu()) showMenu(); else goHome(); }
@@ -702,6 +749,11 @@ function backTarget(){ if (hasMenu()) showMenu(); else goHome(); }
 /* ---------- 出題 ---------- */
 function render(){
   const list = blkItems(), idx = curIdx(), it = list[idx];
+  /* 作答中遇到長對話 → 整組一起出 */
+  if (mode === "quiz"){
+    const g = groupOf(idx);
+    if (g && g[0] === idx){ renderGroup(g); return; }
+  }
   $("blockLabel").textContent = (blocks.length > 1 ? "第 " + (bi+1) + " 組 / 共 " + blocks.length + " 組"
                                                   : (partName ? "單元練習" : "測驗中"))
                               + (mode === "fix" ? "（訂正）" : "");
@@ -755,6 +807,97 @@ function render(){
     });
     area.appendChild(box);
   }
+}
+
+/* ---------- 一段長對話 ＋ 多題同頁 ---------- */
+function renderGroup(g){
+  const list = blkItems(), first = list[g[0]];
+  $("blockLabel").textContent = (blocks.length > 1 ? "第 " + (bi+1) + " 組 / 共 " + blocks.length + " 組"
+                                                  : (partName ? "單元練習" : "測驗中"));
+  $("countLabel").textContent = (g[0]+1) + "–" + (g[g.length-1]+1) + " / " + list.length;
+  $("barFill").style.width = (g[0]/list.length*100) + "%";
+  $("partbox").innerHTML = "<b>"+first.part+"</b>" + (first.hint ? "<i>"+first.hint+"</i>" : "");
+  $("visual").innerHTML = first.scene || "";
+  $("qno").textContent = "第 " + (blk().from+g[0]+1) + "–" + (blk().from+g[g.length-1]+1) + " 題";
+
+  const listenMode = SPK.ok && SPK.on;
+  $("qbody").innerHTML = listenMode ? '<div id="listenSlot"></div>'
+                                    : '<div class="dialog">'+first.dialog+'</div>';
+  if (listenMode) buildListenBox(first, $("listenSlot"));
+
+  const area = $("answerArea"); area.innerHTML = "";
+  $("hint").className = "hint"; $("hint").innerHTML = "";
+  $("nextBtn").classList.add("hide");
+
+  const note = document.createElement("div");
+  note.className = "gnote";
+  note.textContent = "下面 " + g.length + " 題都是問這一段對話，可以先做有把握的。";
+  area.appendChild(note);
+
+  const picked = {};
+  const send = document.createElement("button");
+  send.className = "act gsend"; send.disabled = true;
+
+  function refresh(){
+    const n = Object.keys(picked).length;
+    send.disabled = (n < g.length);
+    send.textContent = (n < g.length) ? ("還有 " + (g.length - n) + " 題沒作答")
+                                      : "✅ 全部作答完成，送出";
+  }
+
+  g.forEach(function(idx, gi){
+    const it = list[idx];
+    const card = document.createElement("div"); card.className = "gq";
+    const head = document.createElement("div"); head.className = "gqh";
+    head.innerHTML = '<span class="gqn">'+(gi+1)+'</span><span class="gqt">'+it.q+'</span>';
+    card.appendChild(head);
+
+    if (it.type === "input"){
+      const row = document.createElement("div"); row.className = "inputrow";
+      const inp = document.createElement("input");
+      inp.autocomplete = "off"; inp.autocapitalize = "off"; inp.spellcheck = false;
+      inp.placeholder = "打出英文答案";
+      inp.oninput = function(){
+        const v = inp.value.trim();
+        if (v){ picked[idx] = v; card.classList.add("done"); }
+        else { delete picked[idx]; card.classList.remove("done"); }
+        refresh();
+      };
+      row.appendChild(inp); card.appendChild(row);
+    } else {
+      const opts = it.type === "tf" ? ["✔","✘"] : it.type === "yn" ? ["yes","no"] : it.o;
+      const box = document.createElement("div");
+      box.className = "opts" + (opts.length === 2 ? " two" : "");
+      opts.forEach(function(t,k){
+        const b = document.createElement("button");
+        b.className = "opt";
+        b.innerHTML = (opts.length===2 ? "" : '<span class="k">'+KEYS[k]+'</span>') + "<span>"+t+"</span>";
+        b.onclick = function(){
+          [].forEach.call(box.children, function(x){ x.style.borderColor = ""; });
+          b.style.borderColor = "#4a7fc1";
+          picked[idx] = k; card.classList.add("done"); refresh();
+        };
+        box.appendChild(b);
+      });
+      card.appendChild(box);
+    }
+    area.appendChild(card);
+  });
+
+  send.onclick = function(){
+    stopSpeak();
+    g.forEach(function(idx){
+      const it = list[idx], v = picked[idx];
+      if (it.type === "input"){
+        const val = String(v).trim().toLowerCase().replace(/\s+/g," ");
+        answers[idx] = it.ans.map(function(x){ return x.toLowerCase(); }).indexOf(val) >= 0 ? "OK" : val;
+      } else answers[idx] = v;
+    });
+    pos = g[g.length-1] + 1;
+    if (pos >= list.length) finishBlock(); else render();
+  };
+  area.appendChild(send);
+  refresh();
 }
 
 function correctText(it){
