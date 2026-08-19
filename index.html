@@ -23,6 +23,8 @@
     border: 1px solid #ccc; background: #fff; color: #333; cursor: pointer;
   }
   .tabs button.active { border-color: #d85a30; color: #d85a30; font-weight: 600; }
+  .mode-btn { font-size: 15px; padding: 10px 20px; }
+  .mode-btn.active { background: #2f2b26; color: #fff; border-color: #2f2b26; }
   .tabs button:hover, .reset-btn:hover, .ai-btn:hover { background: #f2f0ea; }
   .ai-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; padding: 12px 14px; background: #f1efe8; border-radius: 8px; }
   .demo-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; padding: 12px 14px; background: #f1efe8; border-radius: 8px; }
@@ -43,9 +45,15 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>AI 圍棋老師</h1>
-  <p class="sub">互動教學棋盤：規則入門・氣與提子・開局要點・自由對弈</p>
+  <h1>AI 棋類老師</h1>
+  <p class="sub">互動教學棋盤：圍棋規則、開局定式，還有五子棋 AI 對戰</p>
 
+  <div class="tabs">
+    <button id="modeGo" class="mode-btn active" onclick="setMode('go')">圍棋</button>
+    <button id="modeGomoku" class="mode-btn" onclick="setMode('gomoku')">五子棋</button>
+  </div>
+
+<div id="goPage">
   <div class="tabs">
     <button id="tab0" onclick="setLesson(0)">規則入門</button>
     <button id="tab1" onclick="setLesson(1)">氣與提子</button>
@@ -95,8 +103,37 @@
       </div>
     </div>
   </div>
+</div><!-- /goPage -->
 
-  <footer>製作：AI 圍棋教學小工具 · 九路棋盤</footer>
+<div id="gomokuPage" style="display:none;">
+  <div class="ai-row">
+    <label class="ai-toggle">
+      <input type="checkbox" id="gkAiToggle" checked disabled>
+      AI 對戰（你下黑棋，AI 自動下白棋）— 五子棋固定開啟對戰
+    </label>
+    <select id="gkLevel" onchange="gkLevelKey=this.value;">
+      <option value="normal" selected>AI 強度：一般</option>
+      <option value="strong">AI 強度：較強（較慢）</option>
+    </select>
+    <span id="gkThinkingLabel" class="thinking"></span>
+  </div>
+
+  <div class="board-row">
+    <svg id="gkBoard" viewBox="0 0 376 376" width="352" height="352"></svg>
+    <div class="panel">
+      <div class="turn">
+        <div id="gkTurnDot" class="dot" style="background:#1a1a1a;"></div>
+        <span id="gkTurnText" class="turn-text">輪到黑棋</span>
+      </div>
+      <p id="gkHint" class="hint">五子棋規則：黑白輪流在交叉點落子，黑棋先下。不管橫、直、還是斜線，只要自己的棋子連成連續 5 顆（或以上）就獲勝。你下黑棋，點棋盤任一交叉點開始。</p>
+      <div class="btn-row">
+        <button class="reset-btn" onclick="gkResetBoard()">重設棋盤</button>
+      </div>
+    </div>
+  </div>
+</div><!-- /gomokuPage -->
+
+  <footer>製作：AI 棋類教學小工具 · 圍棋（九路）／五子棋（十五路）</footer>
 </div>
 
 <script>
@@ -299,7 +336,13 @@ function place(r,c){
     aiThinking=true;
     drawGrid();
     document.getElementById('thinkingLabel').textContent='AI 思考中…';
-    setTimeout(()=>{ aiPlay(); aiThinking=false; document.getElementById('thinkingLabel').textContent=''; drawGrid(); }, 30);
+    setTimeout(()=>{
+      try{ aiPlay(); }
+      catch(e){ document.getElementById('hint').textContent='AI 這一手計算時發生問題，已自動略過，請繼續下棋。'; }
+      aiThinking=false;
+      document.getElementById('thinkingLabel').textContent='';
+      drawGrid();
+    }, 30);
   }
 }
 
@@ -314,7 +357,13 @@ function humanPass(){
   if(aiEnabled && justColor===1 && turn===2){
     aiThinking=true; drawGrid();
     document.getElementById('thinkingLabel').textContent='AI 思考中…';
-    setTimeout(()=>{ aiPlay(); aiThinking=false; document.getElementById('thinkingLabel').textContent=''; drawGrid(); }, 30);
+    setTimeout(()=>{
+      try{ aiPlay(); }
+      catch(e){ document.getElementById('hint').textContent='AI 這一手計算時發生問題，已自動略過，請繼續下棋。'; }
+      aiThinking=false;
+      document.getElementById('thinkingLabel').textContent='';
+      drawGrid();
+    }, 30);
   }
 }
 
@@ -608,9 +657,13 @@ function setLesson(n){
   [0,1,2,3].forEach(i=>{
     document.getElementById('tab'+i).classList.toggle('active', i===n);
   });
-  if(n!==3) resetBoard(false);
+  extraMarkers=[]; // clear any leftover markers from "六種起手位置比較" so the board never gets stuck
+  if(n!==3){
+    resetBoard(false);
+  } else {
+    drawGrid();
+  }
   updateHintByLesson();
-  drawGrid();
 }
 
 function resetBoard(withHint=true){
@@ -627,6 +680,252 @@ function resetBoard(withHint=true){
 }
 
 setLesson(0);
+
+// ==================== 五子棋 (Gomoku) ====================
+const GK_SIZE=15, GK_M=24, GK_OFF=20;
+const GK_DIRS=[[1,0],[0,1],[1,1],[1,-1]];
+let gkBoard=Array.from({length:GK_SIZE},()=>Array(GK_SIZE).fill(0));
+let gkTurn=1, gkGameOver=false, gkThinking=false;
+let gkLevelKey='normal';
+const GK_LEVELS={ normal:{beam:8,depth:2}, strong:{beam:8,depth:3} };
+const gkSvg=document.getElementById('gkBoard');
+
+function gkPx(i){ return GK_OFF+i*GK_M; }
+function gkInBounds(r,c){ return r>=0 && r<GK_SIZE && c>=0 && c<GK_SIZE; }
+
+function gkCountLine(b,r,c,dr,dc,color){
+  let count=1;
+  let r1=r+dr,c1=c+dc;
+  while(gkInBounds(r1,c1) && b[r1][c1]===color){ count++; r1+=dr; c1+=dc; }
+  const open1=gkInBounds(r1,c1) && b[r1][c1]===0;
+  let r2=r-dr,c2=c-dc;
+  while(gkInBounds(r2,c2) && b[r2][c2]===color){ count++; r2-=dr; c2-=dc; }
+  const open2=gkInBounds(r2,c2) && b[r2][c2]===0;
+  return {count, openEnds:(open1?1:0)+(open2?1:0)};
+}
+function gkPatternScore(count,openEnds){
+  if(count>=5) return 100000;
+  if(count===4) return openEnds===2?10000:(openEnds===1?1000:0);
+  if(count===3) return openEnds===2?500:(openEnds===1?100:0);
+  if(count===2) return openEnds===2?50:(openEnds===1?10:0);
+  if(count===1) return openEnds===2?5:1;
+  return 0;
+}
+function gkEvaluatePoint(b,r,c,color){
+  if(b[r][c]!==0) return -1;
+  b[r][c]=color;
+  let total=0;
+  for(const [dr,dc] of GK_DIRS){
+    const {count,openEnds}=gkCountLine(b,r,c,dr,dc,color);
+    total+=gkPatternScore(count,openEnds);
+  }
+  b[r][c]=0;
+  return total;
+}
+function gkCheckWin(b,r,c,color){
+  for(const [dr,dc] of GK_DIRS){
+    const {count}=gkCountLine(b,r,c,dr,dc,color);
+    if(count>=5) return true;
+  }
+  return false;
+}
+function gkCandidateCells(b){
+  const cells=new Set(); let any=false;
+  for(let r=0;r<GK_SIZE;r++)for(let c=0;c<GK_SIZE;c++){
+    if(b[r][c]!==0){
+      any=true;
+      for(let dr=-2;dr<=2;dr++)for(let dc=-2;dc<=2;dc++){
+        const nr=r+dr,nc=c+dc;
+        if(gkInBounds(nr,nc) && b[nr][nc]===0) cells.add(nr*GK_SIZE+nc);
+      }
+    }
+  }
+  if(!any) return [[7,7]];
+  return Array.from(cells).map(k=>[Math.floor(k/GK_SIZE), k%GK_SIZE]);
+}
+function gkCombinedScore(b,r,c,color){
+  const opp=color===1?2:1;
+  const off=gkEvaluatePoint(b,r,c,color);
+  const def=gkEvaluatePoint(b,r,c,opp);
+  return off + def*1.1 + Math.random()*3;
+}
+function gkBoardEval(b,color){
+  let score=0;
+  for(let r=0;r<GK_SIZE;r++)for(let c=0;c<GK_SIZE;c++){
+    if(b[r][c]!==color) continue;
+    for(const [dr,dc] of GK_DIRS){
+      const pr=r-dr,pc=c-dc;
+      if(gkInBounds(pr,pc) && b[pr][pc]===color) continue;
+      let count=1, rr=r+dr, cc=c+dc;
+      while(gkInBounds(rr,cc) && b[rr][cc]===color){ count++; rr+=dr; cc+=dc; }
+      const openFwd=gkInBounds(rr,cc) && b[rr][cc]===0;
+      const openBack=gkInBounds(pr,pc) && b[pr][pc]===0;
+      score+=gkPatternScore(count,(openFwd?1:0)+(openBack?1:0));
+    }
+  }
+  return score;
+}
+function gkEvalDiff(b,color){
+  const opp=color===1?2:1;
+  return gkBoardEval(b,color)-gkBoardEval(b,opp);
+}
+function gkOrderedCandidates(b,color,beam){
+  const cells=gkCandidateCells(b);
+  const scored=cells.map(([r,c])=>({r,c,s:gkCombinedScore(b,r,c,color)}));
+  scored.sort((a,c2)=>c2.s-a.s);
+  return scored.slice(0,beam);
+}
+function gkNegamax(b,color,depth,beam,alpha,beta){
+  const opp=color===1?2:1;
+  const cands=gkOrderedCandidates(b,color,beam);
+  if(cands.length===0 || depth===0) return gkEvalDiff(b,color);
+  let best=-Infinity;
+  for(const cand of cands){
+    b[cand.r][cand.c]=color;
+    let val;
+    if(gkCheckWin(b,cand.r,cand.c,color)){ val=100000-(5-depth); }
+    else{ val=-gkNegamax(b,opp,depth-1,beam,-beta,-alpha); }
+    b[cand.r][cand.c]=0;
+    if(val>best) best=val;
+    if(val>alpha) alpha=val;
+    if(alpha>=beta) break;
+  }
+  return best;
+}
+function gkComputeMove(color){
+  const cfg=GK_LEVELS[gkLevelKey];
+  const opp=color===1?2:1;
+  const cands=gkOrderedCandidates(gkBoard,color,Math.max(cfg.beam,10));
+  if(cands.length===0) return null;
+  for(const cand of cands){
+    if(gkEvaluatePoint(gkBoard,cand.r,cand.c,color)>=100000) return {r:cand.r,c:cand.c};
+  }
+  let best=null, alpha=-Infinity;
+  for(const cand of cands){
+    gkBoard[cand.r][cand.c]=color;
+    const val=-gkNegamax(gkBoard,opp,cfg.depth-1,cfg.beam,-Infinity,-alpha);
+    gkBoard[cand.r][cand.c]=0;
+    if(!best || val>best.val){ best={r:cand.r,c:cand.c,val}; }
+    if(val>alpha) alpha=val;
+  }
+  return best;
+}
+
+function gkDraw(){
+  while(gkSvg.firstChild) gkSvg.removeChild(gkSvg.firstChild);
+  for(let i=0;i<GK_SIZE;i++){
+    const l1=document.createElementNS(svgns,'line');
+    l1.setAttribute('x1',gkPx(i)); l1.setAttribute('y1',gkPx(0));
+    l1.setAttribute('x2',gkPx(i)); l1.setAttribute('y2',gkPx(GK_SIZE-1));
+    l1.setAttribute('stroke','#b4b2a9'); l1.setAttribute('stroke-width','1');
+    gkSvg.appendChild(l1);
+    const l2=document.createElementNS(svgns,'line');
+    l2.setAttribute('x1',gkPx(0)); l2.setAttribute('y1',gkPx(i));
+    l2.setAttribute('x2',gkPx(GK_SIZE-1)); l2.setAttribute('y2',gkPx(i));
+    l2.setAttribute('stroke','#b4b2a9'); l2.setAttribute('stroke-width','1');
+    gkSvg.appendChild(l2);
+  }
+  const stars=[[3,3],[3,11],[11,3],[11,11],[7,7]];
+  stars.forEach(([r,c])=>{
+    const d=document.createElementNS(svgns,'circle');
+    d.setAttribute('cx',gkPx(c)); d.setAttribute('cy',gkPx(r)); d.setAttribute('r',2.5);
+    d.setAttribute('fill','#888680');
+    gkSvg.appendChild(d);
+  });
+  const interactive = !gkThinking && !gkGameOver;
+  for(let r=0;r<GK_SIZE;r++)for(let c=0;c<GK_SIZE;c++){
+    if(gkBoard[r][c]===0){
+      const hit=document.createElementNS(svgns,'circle');
+      hit.setAttribute('cx',gkPx(c)); hit.setAttribute('cy',gkPx(r)); hit.setAttribute('r',11);
+      hit.setAttribute('fill','transparent');
+      if(interactive){ hit.style.cursor='pointer'; hit.addEventListener('click',()=>gkPlace(r,c)); }
+      gkSvg.appendChild(hit);
+    } else {
+      const st=document.createElementNS(svgns,'circle');
+      st.setAttribute('cx',gkPx(c)); st.setAttribute('cy',gkPx(r)); st.setAttribute('r',10.5);
+      st.setAttribute('fill', gkBoard[r][c]===1 ? '#1a1a1a' : '#f5f5f0');
+      st.setAttribute('stroke', gkBoard[r][c]===1 ? '#000' : '#888');
+      st.setAttribute('stroke-width','1');
+      gkSvg.appendChild(st);
+    }
+  }
+}
+
+function gkUpdateTurnUI(){
+  document.getElementById('gkTurnDot').style.background = gkTurn===1 ? '#1a1a1a' : '#f5f5f0';
+  document.getElementById('gkTurnDot').style.border = gkTurn===1 ? '1px solid #000' : '1px solid #888';
+  document.getElementById('gkTurnText').textContent = '輪到' + (gkTurn===1 ? '黑棋' : '白棋');
+}
+
+function gkPlace(r,c){
+  if(gkThinking || gkGameOver) return;
+  if(gkBoard[r][c]!==0) return;
+  gkBoard[r][c]=1;
+  gkDraw();
+  if(gkCheckWin(gkBoard,r,c,1)){
+    gkGameOver=true;
+    document.getElementById('gkHint').textContent='恭喜，黑棋（你）連成 5 子，獲勝！按「重設棋盤」再下一盤。';
+    gkDraw();
+    return;
+  }
+  document.getElementById('gkHint').textContent='黑棋落子完成，換 AI 白棋思考。';
+  gkTurn=2;
+  gkUpdateTurnUI();
+  gkThinking=true;
+  drawGridSafeGk();
+  document.getElementById('gkThinkingLabel').textContent='AI 思考中…';
+  setTimeout(()=>{
+    try{ gkAiPlay(); }
+    catch(e){ document.getElementById('gkHint').textContent='AI 這一手計算時發生問題，已自動略過，請繼續下棋。'; }
+    gkThinking=false;
+    document.getElementById('gkThinkingLabel').textContent='';
+    gkDraw();
+  }, 30);
+}
+function drawGridSafeGk(){ gkDraw(); }
+
+function gkAiPlay(){
+  if(gkGameOver) return;
+  const move=gkComputeMove(2);
+  if(!move) return;
+  gkBoard[move.r][move.c]=2;
+  if(gkCheckWin(gkBoard,move.r,move.c,2)){
+    gkGameOver=true;
+    document.getElementById('gkHint').textContent='AI 白棋連成 5 子，獲勝！按「重設棋盤」再挑戰一次。';
+    gkTurn=1;
+    gkUpdateTurnUI();
+    return;
+  }
+  document.getElementById('gkHint').textContent='AI 白棋下完了，換你下黑棋。';
+  gkTurn=1;
+  gkUpdateTurnUI();
+}
+
+function gkResetBoard(){
+  gkBoard=Array.from({length:GK_SIZE},()=>Array(GK_SIZE).fill(0));
+  gkTurn=1; gkGameOver=false; gkThinking=false;
+  document.getElementById('gkThinkingLabel').textContent='';
+  document.getElementById('gkHint').textContent='五子棋規則：黑白輪流在交叉點落子，黑棋先下。不管橫、直、還是斜線，只要自己的棋子連成連續 5 顆（或以上）就獲勝。你下黑棋，點棋盤任一交叉點開始。';
+  gkUpdateTurnUI();
+  gkDraw();
+}
+
+function setMode(mode){
+  const goPage=document.getElementById('goPage');
+  const gkPage=document.getElementById('gomokuPage');
+  document.getElementById('modeGo').classList.toggle('active', mode==='go');
+  document.getElementById('modeGomoku').classList.toggle('active', mode==='gomoku');
+  if(mode==='go'){
+    goPage.style.display='block';
+    gkPage.style.display='none';
+  } else {
+    goPage.style.display='none';
+    gkPage.style.display='block';
+    gkDraw();
+  }
+}
+
+gkResetBoard();
 </script>
 </body>
 </html>
